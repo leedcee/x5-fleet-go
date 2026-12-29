@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -22,7 +23,11 @@ func monthOf(p record) string { return fmt.Sprintf("%04d-%02d", number(p["year"]
 func reportParams(name string, r *http.Request) (record, bool) {
 	p := record{}
 	monthly := oneOf(name, "fuel", "drivers", "utilization")
-	for k, vs := range r.URL.Query() {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, false
+	}
+	for k, vs := range q {
 		if len(vs) != 1 {
 			return nil, false
 		}

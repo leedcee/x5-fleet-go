@@ -1,4 +1,4 @@
-FROM golang:1.27 AS build
+FROM golang:1.25 AS build
 # Откуда скачивать модули; по умолчанию — публичное зеркало Go.
 ARG GOPROXY=https://proxy.golang.org,direct
 ARG GOSUMDB=sum.golang.org
@@ -11,6 +11,7 @@ RUN CGO_ENABLED=0 go build -o /out/server ./cmd/server
 FROM debian:bookworm-slim
 COPY --from=build /out/server /usr/local/bin/server
 ENV PORT=8000
+EXPOSE 8000
 # Сервис работает не от root: пользователь nobody (65534), папка для данных — его
 # (том app-data в compose.yaml создаётся с её владельцем).
 RUN mkdir -p /data && chown 65534:65534 /data

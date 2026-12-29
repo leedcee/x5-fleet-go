@@ -109,7 +109,12 @@ func NewRouter(pool *sql.DB) http.Handler {
 		}
 		index := map[string]int{}
 		for i, k := range header {
-			index[strings.TrimSpace(k)] = i
+			key := strings.TrimSpace(k)
+			if _, duplicate := index[key]; duplicate {
+				bad(w, "MISSING_COLUMNS")
+				return
+			}
+			index[key] = i
 		}
 		for _, k := range fields {
 			if _, ok := index[k]; !ok {

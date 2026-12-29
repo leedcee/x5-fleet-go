@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"github.com/go-chi/chi/v5"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -59,7 +60,11 @@ func registerReads(router chi.Router, pool *sql.DB) {
 	for _, name := range []string{"vehicles", "drivers", "waybills"} {
 		path := "/" + name
 		handler := func(w http.ResponseWriter, r *http.Request) {
-			q := r.URL.Query()
+			q, err := url.ParseQuery(r.URL.RawQuery)
+			if err != nil {
+				bad(w, "INVALID_PARAMETER")
+				return
+			}
 			params := record{}
 			limit, offset := 100, 0
 			for k, vs := range q {
@@ -76,8 +81,8 @@ func registerReads(router chi.Router, pool *sql.DB) {
 						offset = i
 					}
 				case "from", "to":
-					_, e := time.Parse(time.DateOnly, v)
-					valid = e == nil && name == "waybills"
+					date, e := time.Parse(time.DateOnly, v)
+					valid = e == nil && date.Year() > 0 && name == "waybills"
 				case "vehicle_id", "driver_id":
 					valid = name == "waybills" && patterns[k].MatchString(v)
 				case "fuel_type":
@@ -98,6 +103,10 @@ func registerReads(router chi.Router, pool *sql.DB) {
 				return
 			}
 			id := chi.URLParam(r, "id")
+			if id != "" && !patterns[columns[name][0]].MatchString(id) {
+				problem(w, 404, "NOT_FOUND")
+				return
+			}
 			rows, e := pool.QueryContext(r.Context(), `SELECT payload FROM fleet_records WHERE dataset=$1 AND ($2='' OR id=$2) ORDER BY payload->>'departure_at',id`, name, id)
 			if e != nil {
 				failure(w, e)
