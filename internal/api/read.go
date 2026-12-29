@@ -46,11 +46,18 @@ func card(row record) object {
 	return o
 }
 func registerReads(router chi.Router, pool *sql.DB) {
-	for _, name := range []string{"vehicles", "drivers", "waybills", "violations"} {
+	for name := range reportFields {
+		router.Get("/reports/"+name, func(w http.ResponseWriter, r *http.Request) {
+			params, ok := reportParams(name, r)
+			if !ok {
+				bad(w, "INVALID_PARAMETER")
+				return
+			}
+			report(w, r, pool, name, params)
+		})
+	}
+	for _, name := range []string{"vehicles", "drivers", "waybills"} {
 		path := "/" + name
-		if name == "violations" {
-			path = "/reports/violations"
-		}
 		handler := func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query()
 			params := record{}
@@ -61,7 +68,7 @@ func registerReads(router chi.Router, pool *sql.DB) {
 				switch k {
 				case "limit", "offset":
 					i, e := strconv.Atoi(v)
-					valid = name != "violations" && integer.MatchString(v) && e == nil
+					valid = integer.MatchString(v) && e == nil
 					if k == "limit" {
 						limit = i
 						valid = valid && i >= 1 && i <= 1000
@@ -70,7 +77,7 @@ func registerReads(router chi.Router, pool *sql.DB) {
 					}
 				case "from", "to":
 					_, e := time.Parse(time.DateOnly, v)
-					valid = e == nil && (name == "waybills" || name == "violations")
+					valid = e == nil && name == "waybills"
 				case "vehicle_id", "driver_id":
 					valid = name == "waybills" && patterns[k].MatchString(v)
 				case "fuel_type":
@@ -78,9 +85,7 @@ func registerReads(router chi.Router, pool *sql.DB) {
 				case "status":
 					valid = name == "vehicles" && oneOf(v, "active", "decommissioned") || name == "drivers" && oneOf(v, "active", "dismissed")
 				case "type":
-					valid = name == "vehicles" && oneOf(v, "car", "truck", "bus") || name == "violations" && oneOf(v, violationTypes...)
-				case "format":
-					valid = name == "violations" && v == "json"
+					valid = name == "vehicles" && oneOf(v, "car", "truck", "bus")
 				}
 				if !valid || len(vs) != 1 {
 					bad(w, "INVALID_PARAMETER")
@@ -90,10 +95,6 @@ func registerReads(router chi.Router, pool *sql.DB) {
 			}
 			if params["to"] != "" && params["from"] > params["to"] {
 				bad(w, "INVALID_PARAMETER")
-				return
-			}
-			if name == "violations" {
-				report(w, r, pool, params)
 				return
 			}
 			id := chi.URLParam(r, "id")
@@ -145,9 +146,7 @@ func registerReads(router chi.Router, pool *sql.DB) {
 			send(w, 200, object{"items": items, "total": total, "limit": limit, "offset": offset})
 		}
 		router.Get(path, handler)
-		if name != "violations" {
-			router.Get(path+"/{id}", handler)
-		}
+		router.Get(path+"/{id}", handler)
 	}
 }
 func inPeriod(timestamp string, p record) bool {

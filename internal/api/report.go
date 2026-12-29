@@ -22,7 +22,7 @@ type violation struct {
 	Details     object `json:"details"`
 }
 
-func report(w http.ResponseWriter, r *http.Request, pool *sql.DB, p record) {
+func report(w http.ResponseWriter, r *http.Request, pool *sql.DB, name string, p record) {
 	rows, e := pool.QueryContext(r.Context(), `SELECT dataset,id,payload FROM fleet_records ORDER BY coalesce(payload->>'departure_at',payload->>'started_at'),id`)
 	if e != nil {
 		failure(w, e)
@@ -61,12 +61,35 @@ func report(w http.ResponseWriter, r *http.Request, pool *sql.DB, p record) {
 		failure(w, e)
 		return
 	}
+	month := monthOf(p)
+	switch name {
+	case "maintenance-due":
+		writeReport(w, name, p, maintenanceDue(data["vehicles"], services, bills, p["as_of"]))
+		return
+	case "utilization":
+		writeReport(w, name, p, utilization(data["vehicles"], services, bills, month))
+		return
+	}
+	var months map[monthKey]*usage
+	if name == "fuel" || name == "violations" && (p["type"] == "" || p["type"] == "FUEL_OVERRUN") {
+		filter := ""
+		if name == "fuel" {
+			filter = month
+		}
+		months = consumption(data, bills, filter)
+		if months == nil {
+			problem(w, 422, "FUEL_NORM_MISSING")
+			return
+		}
+		if name == "fuel" {
+			writeReport(w, name, p, fuelRows(months, data["vehicles"]))
+			return
+		}
+	}
 	out := []violation{}
 	active := map[string][]record{}
 	previous := map[string]record{}
 	overdue := map[string]int{}
-	months := map[monthKey]*usage{}
-	fuel := p["type"] == "" || p["type"] == "FUEL_OVERRUN"
 	for _, b := range bills {
 		v, d, at, id := b["vehicle_id"], b["driver_id"], b["departure_at"], b["waybill_id"]
 		car, driver := data["vehicles"][v], data["drivers"][d]
@@ -134,43 +157,17 @@ func report(w http.ResponseWriter, r *http.Request, pool *sql.DB, p record) {
 			add("MAINTENANCE_OVERDUE", "", object{"service_odometer": odo, "odometer_end": end, "km_since_service": end - odo, "service_interval_km": interval})
 			overdue[v] = odo
 		}
-		if fuel {
-			season := "winter"
-			if at[5:7] >= "04" && at[5:7] <= "10" {
-				season = "summer"
-			}
-			norm := data["fuel_norms"][car["fuel_type"]+":"+season]
-			if norm == nil {
-				problem(w, 422, "FUEL_NORM_MISSING")
-				return
-			}
-			u := bucket(months, v, at)
-			u.km += end - start
-			liters := big.NewRat(int64(end-start), 100)
-			liters.Mul(liters, rat(car["base_consumption_l_100km"]))
-			liters.Mul(liters, rat(norm["coefficient"]))
-			u.norm.Add(&u.norm, liters)
-		}
 	}
-	if fuel {
-		for _, f := range data["fuel_records"] {
-			u := bucket(months, f["vehicle_id"], f["filled_at"])
-			u.actual.Add(&u.actual, rat(f["liters"]))
+	if name == "drivers" {
+		writeReport(w, name, p, driverRows(data["drivers"], bills, out, month))
+		return
+	}
+	for k, u := range months {
+		at := k.month + "-01T00:00:00"
+		if !inPeriod(at, p) || !u.overrun() {
+			continue
 		}
-		for k, u := range months {
-			at := k.month + "-01T00:00:00"
-			if !inPeriod(at, p) || u.actual.Cmp(new(big.Rat).Mul(&u.norm, big.NewRat(11, 10))) <= 0 {
-				continue
-			}
-			var pct any
-			if u.norm.Sign() > 0 {
-				delta := new(big.Rat).Sub(&u.actual, &u.norm)
-				delta.Quo(delta, &u.norm)
-				delta.Mul(delta, big.NewRat(100, 1))
-				pct = json.Number(delta.FloatString(1))
-			}
-			out = append(out, violation{"FUEL_OVERRUN", at, k.vehicle, nil, "vehicle_month", k.vehicle, nil, object{"year": number(k.month[:4]), "month": number(k.month[5:]), "mileage_km": u.km, "norm_liters": json.Number(u.norm.FloatString(2)), "actual_liters": json.Number(u.actual.FloatString(2)), "deviation_pct": pct}})
-		}
+		out = append(out, violation{"FUEL_OVERRUN", at, k.vehicle, nil, "vehicle_month", k.vehicle, nil, object{"year": number(k.month[:4]), "month": number(k.month[5:]), "mileage_km": u.km, "norm_liters": json.Number(u.norm.FloatString(2)), "actual_liters": json.Number(u.actual.FloatString(2)), "deviation_pct": u.percent()}})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -187,7 +184,7 @@ func report(w http.ResponseWriter, r *http.Request, pool *sql.DB, p record) {
 		y, _ := b.Related.(string)
 		return x < y
 	})
-	send(w, 200, object{"report": "violations", "params": p, "rows": out})
+	writeReport(w, name, p, out)
 }
 
 type monthKey struct{ vehicle, month string }
