@@ -124,6 +124,7 @@ func NewRouter(pool *sql.DB) http.Handler {
 		}
 		send(w, 200, res)
 	})
+	registerReads(router, pool)
 	return router
 }
 
